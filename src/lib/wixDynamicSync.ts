@@ -371,6 +371,11 @@ export const getDynamicInstitutional = unstable_cache(
   }
 );
 
+// Ajuste visual explícito solicitado pelo proprietário enquanto o catálogo Wix aguarda atualização
+const VISUAL_PRICE_OVERRIDES_BY_WIX_ID: Record<string, number> = {
+  "bc1b2625-68be-49f3-beeb-a5a2108affc7": 75, // Cabelo + Barba + Sobrancelha com Leo
+};
+
 /**
  * Retorna todos os barbeiros sincronizados dinamicamente:
  * - Serviços oficiais do Wix Bookings atribuídos ao Resource ID de cada profissional
@@ -407,14 +412,23 @@ export async function getDynamicBarbers(): Promise<Barber[]> {
             return rIds.includes(resourceId);
           })
           .map((s) => {
-            const localMatch = localByWixId.get(s.wixServiceId || s.id);
+            const wixId = s.wixServiceId || s.id;
+            const localMatch = localByWixId.get(wixId);
             const rawDesc = (s.description || "").trim();
             const isPlaceholderDesc =
               !rawDesc ||
               rawDesc.toLowerCase() === "subtitle" ||
               rawDesc.toLowerCase() === "com o leo";
+            const overridePrice = VISUAL_PRICE_OVERRIDES_BY_WIX_ID[wixId];
+            const finalPrice = overridePrice !== undefined ? overridePrice : s.price;
+            const finalFormattedPrice =
+              overridePrice !== undefined
+                ? `R$ ${overridePrice.toFixed(2).replace(".", ",")}`
+                : s.formattedPrice;
             return {
               ...s,
+              price: finalPrice,
+              formattedPrice: finalFormattedPrice,
               description: isPlaceholderDesc && localMatch?.description ? localMatch.description : s.description,
             };
           })

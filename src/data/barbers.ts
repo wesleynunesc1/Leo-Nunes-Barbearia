@@ -64,8 +64,8 @@ export const BARBERS: Barber[] = [
         bookingUrl: "https://www.leonunesbarbearia.com/booking-calendar/cabelo-barba-sobrancelha-com-leo?resource=76570209-101f-409b-af97-b445bdb63125&referral=service_list_widget",
         description: "Alinhamento total: cabelo, desenho de barba e sobrancelha com padrão de excelência.",
         durationMinutes: 60,
-        price: 70,
-        formattedPrice: "R$ 70,00"
+        price: 75,
+        formattedPrice: "R$ 75,00"
       },
       {
         id: "ln-cabelo-sobrancelha",

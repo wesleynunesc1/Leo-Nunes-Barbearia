@@ -54,10 +54,11 @@ describe("catálogo sincronizado dos quatro barbeiros", () => {
     assert.equal(helio.services.find((s) => s.wixServiceId === "72c69ddf-b07a-4016-ba45-e3559d2c458b")?.price, 60);
     assert.equal(leo.services.find((s) => s.wixServiceId === "72c69ddf-b07a-4016-ba45-e3559d2c458b")?.price, 60);
 
-    // Especiais do Léo preservados conforme Wix atual (pendente R$ 75 no Wix)
+    // Especiais do Léo: Corte R$ 40, Cabelo+Barba R$ 65, Cabelo+Barba+Sobrancelha visual R$ 75
     assert.equal(leo.services.find((s) => s.wixServiceId === "71a2e1ca-2bce-410f-8d98-a64a5225a9ab")?.price, 40);
     assert.equal(leo.services.find((s) => s.wixServiceId === "f8b38ec2-82fe-41f6-9248-4a4913dbbd02")?.price, 65);
-    assert.equal(leo.services.find((s) => s.wixServiceId === "bc1b2625-68be-49f3-beeb-a5a2108affc7")?.price, 70);
+    assert.equal(leo.services.find((s) => s.wixServiceId === "bc1b2625-68be-49f3-beeb-a5a2108affc7")?.price, 75);
+    assert.equal(leo.services.find((s) => s.wixServiceId === "bc1b2625-68be-49f3-beeb-a5a2108affc7")?.formattedPrice, "R$ 75,00");
   });
 });
 
