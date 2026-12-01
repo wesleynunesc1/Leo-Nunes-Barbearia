@@ -81,6 +81,22 @@ export function Step5Confirm() {
 
   const isMulti = selectedServices.length > 1;
   const estimatedEndTime = selectedSlotMetadata?.endTime || "";
+  const confirmedServices =
+    bookingResult?.services && bookingResult.services.length > 0
+      ? bookingResult.services
+      : selectedServices;
+  const confirmedTotalPriceFormatted =
+    typeof bookingResult?.totalPrice === "string"
+      ? bookingResult.totalPrice
+      : typeof bookingResult?.totalPrice === "number"
+        ? `R$ ${bookingResult.totalPrice.toFixed(2).replace(".", ",")}`
+        : `R$ ${totalPrice.toFixed(2).replace(".", ",")}`;
+  const confirmedTotalDurationText =
+    typeof bookingResult?.totalDuration === "string"
+      ? bookingResult.totalDuration
+      : typeof bookingResult?.totalDuration === "number"
+        ? `${bookingResult.totalDuration} minutos`
+        : `${totalDurationMinutes} minutos`;
 
   // Máscara de telefone/WhatsApp: (XX) XXXXX-XXXX
   const handlePhoneChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -163,9 +179,9 @@ export function Step5Confirm() {
           {/* Lista de Serviços */}
           <div className="space-y-1.5 py-1 border-b border-white/[0.06]">
             <span className="text-[10px] font-mono uppercase text-[#6F7B72] font-bold block">
-              {isMulti ? `Serviços Agendados (${selectedServices.length})` : "Serviço"}
+              {isMulti ? `Serviços Agendados (${confirmedServices.length})` : "Serviço"}
             </span>
-            {selectedServices.map((svc) => (
+            {confirmedServices.map((svc) => (
               <div key={svc.id} className="flex items-center justify-between text-xs">
                 <span className="font-bold text-[#FFFFFF]">{svc.name}</span>
                 <div className="flex items-center gap-2">
@@ -189,11 +205,11 @@ export function Step5Confirm() {
             </div>
             <div>
               <span className="text-[#6F7B72] block">Duração Total:</span>
-              <span className="font-bold text-[#25C440]">{totalDurationMinutes} minutos</span>
+              <span className="font-bold text-[#25C440]">{confirmedTotalDurationText}</span>
             </div>
             <div>
               <span className="text-[#6F7B72] block">Valor Total:</span>
-              <span className="font-bold text-[#25C440]">R$ {totalPrice.toFixed(2).replace(".", ",")}</span>
+              <span className="font-bold text-[#25C440]">{confirmedTotalPriceFormatted}</span>
             </div>
           </div>
 
@@ -262,7 +278,7 @@ export function Step5Confirm() {
           </div>
 
           <div className="space-y-1.5 py-1 border-b border-white/[0.06]">
-            {selectedServices.map((svc) => (
+            {confirmedServices.map((svc) => (
               <div key={svc.id} className="flex items-center justify-between text-xs">
                 <span className="font-bold text-[#FFFFFF]">{svc.name}</span>
                 <span className="text-[#E6C650]">{svc.formattedPrice}</span>
@@ -281,11 +297,11 @@ export function Step5Confirm() {
             </div>
             <div>
               <span className="text-[#6F7B72] block">Valor Total:</span>
-              <span className="font-bold text-[#E6C650]">R$ {totalPrice.toFixed(2).replace(".", ",")}</span>
+              <span className="font-bold text-[#E6C650]">{confirmedTotalPriceFormatted}</span>
             </div>
             <div>
               <span className="text-[#6F7B72] block">Duração Total:</span>
-              <span className="font-bold text-[#FFFFFF]">{totalDurationMinutes} min</span>
+              <span className="font-bold text-[#FFFFFF]">{confirmedTotalDurationText}</span>
             </div>
           </div>
 
@@ -351,7 +367,7 @@ export function Step5Confirm() {
               Resumo da Simulação de Agendamento:
             </span>
             <div className="space-y-1 py-1 border-b border-white/[0.06]">
-              {selectedServices.map((s) => (
+              {confirmedServices.map((s) => (
                 <div key={s.id} className="flex items-center justify-between text-xs">
                   <span className="font-bold text-[#FFFFFF]">{s.name}</span>
                   <div className="flex items-center gap-2">
@@ -373,7 +389,7 @@ export function Step5Confirm() {
               </div>
               <div>
                 <span className="text-[#6F7B72] block text-[10px]">Duração & Valor</span>
-                <span className="font-bold text-[#FFFFFF]">{totalDurationMinutes} min • R$ {totalPrice.toFixed(2).replace(".", ",")}</span>
+                <span className="font-bold text-[#FFFFFF]">{confirmedTotalDurationText} • {confirmedTotalPriceFormatted}</span>
               </div>
               <div>
                 <span className="text-[#6F7B72] block text-[10px]">Cliente</span>

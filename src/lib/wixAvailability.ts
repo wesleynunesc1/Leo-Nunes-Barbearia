@@ -1,4 +1,5 @@
-import { getBarberById, getBarberBySlug, Barber } from "@/data/barbers";
+import { Barber } from "@/data/barbers";
+import { getDynamicBarberById, getDynamicBarberBySlug } from "@/lib/wixDynamicSync";
 import { getWixClient, isWixConfigured } from "@/lib/wixClient";
 import { TimeSlot, BookingErrorCode } from "@/types/booking";
 
@@ -73,7 +74,9 @@ export async function getVerifiedBarberSlots({
   dateStr: string;
   durationMinutes?: number;
 }): Promise<VerifiedBarberSlotsResult> {
-  const barber = barberId ? getBarberById(barberId) : getBarberBySlug(barberSlug || "");
+  const barber = barberId
+    ? await getDynamicBarberById(barberId)
+    : await getDynamicBarberBySlug(barberSlug || "");
   if (!barber || !barber.resourceId) {
     return {
       success: false,
@@ -583,7 +586,9 @@ export async function getVerifiedMultiServiceSlots({
   serviceIds: string[];
   dateStr: string;
 }): Promise<VerifiedBarberSlotsResult> {
-  const barber = barberId ? getBarberById(barberId) : getBarberBySlug(barberSlug || "");
+  const barber = barberId
+    ? await getDynamicBarberById(barberId)
+    : await getDynamicBarberBySlug(barberSlug || "");
   if (!barber || !barber.resourceId) {
     return {
       success: false,

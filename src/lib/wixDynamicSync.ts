@@ -101,6 +101,54 @@ export function parseWixMediaUrl(wixMediaUri?: string | null): string | null {
 }
 
 /**
+ * Extrai duração e preço oficiais de um objeto de serviço retornado pelo SDK do Wix Bookings.
+ */
+export function extractWixServicePricingAndDuration(s: any): {
+  name: string;
+  durationMinutes: number | null;
+  price: number | null;
+  formattedPrice: string;
+} {
+  const name = String(s?.name || "").trim();
+  const lowerName = name.toLowerCase();
+
+  const rawDuration =
+    s?.schedule?.availabilityConstraints?.sessionDurations?.[0] ||
+    s?.schedule?.availabilityConstraints?.durations?.[0]?.minutes ||
+    s?.schedule?.durationInMinutes ||
+    null;
+
+  const durationMinutes =
+    typeof rawDuration === "number" && rawDuration > 0 ? rawDuration : null;
+
+  const rawPrice =
+    s?.payment?.fixed?.price?.value ??
+    s?.payment?.fixedPrice?.value ??
+    s?.payment?.rate?.price?.value ??
+    s?.price?.value ??
+    null;
+
+  const price =
+    rawPrice !== undefined && rawPrice !== null && rawPrice !== ""
+      ? Number(rawPrice)
+      : null;
+
+  const isSubscription = lowerName.includes("assinatura");
+  const formattedPrice = isSubscription
+    ? "Plano Assinatura"
+    : price !== null && Number.isFinite(price) && price > 0
+      ? `R$ ${price.toFixed(2).replace(".", ",")}`
+      : "Sob consulta";
+
+  return {
+    name,
+    durationMinutes,
+    price: price !== null && Number.isFinite(price) ? price : null,
+    formattedPrice,
+  };
+}
+
+/**
  * Consulta direta aos serviços oficiais do Wix Bookings
  */
 async function fetchWixOfficialServices(): Promise<BarberService[]> {
@@ -125,23 +173,12 @@ async function fetchWixOfficialServices(): Promise<BarberService[]> {
         return true;
       })
       .map((s: any) => {
-        const duration =
-          s.schedule?.availabilityConstraints?.sessionDurations?.[0] ||
-          s.schedule?.availabilityConstraints?.durations?.[0]?.minutes ||
-          s.schedule?.durationInMinutes ||
-          40;
-
-        const priceVal =
-          s.payment?.fixed?.price?.value ||
-          s.payment?.fixedPrice?.value ||
-          s.payment?.rate?.price?.value ||
-          s.price?.value ||
-          "0";
-
-        const numPrice = Number(priceVal);
+        const extracted = extractWixServicePricingAndDuration(s);
+        const duration = extracted.durationMinutes ?? 40;
+        const numPrice = extracted.price ?? 0;
 
         let category: "cabelo" | "barba" | "combo" | "tratamento" = "cabelo";
-        const lowerName = (s.name || "").toLowerCase();
+        const lowerName = extracted.name.toLowerCase();
         if (lowerName.includes("+") || lowerName.includes("combo")) {
           category = "combo";
         } else if (lowerName.includes("barba") && !lowerName.includes("cabelo")) {
@@ -160,17 +197,10 @@ async function fetchWixOfficialServices(): Promise<BarberService[]> {
           category = "tratamento";
         }
 
-        const isSubscription = lowerName.includes("assinatura");
-        const formattedPrice = isSubscription
-          ? "Plano Assinatura"
-          : numPrice > 0
-          ? `R$ ${numPrice.toFixed(2).replace(".", ",")}`
-          : "Sob consulta";
-
         return {
           id: s._id || s.id,
           wixServiceId: s._id || s.id,
-          name: s.name,
+          name: extracted.name,
           category,
           bookingUrl:
             s.urls?.bookingPage ||
@@ -178,7 +208,7 @@ async function fetchWixOfficialServices(): Promise<BarberService[]> {
           description: s.description || s.tagLine || `Serviço oficial da Léo Nunes Barbearia.`,
           durationMinutes: duration,
           price: numPrice,
-          formattedPrice,
+          formattedPrice: extracted.formattedPrice,
           resourceIds: s.staffMemberIds || s.resourceIds || [],
         };
       });
@@ -364,10 +394,38 @@ export async function getDynamicBarbers(): Promise<Barber[]> {
       // Serviços oficiais do Wix associados a este profissional
       let professionalServices: BarberService[] = [];
       if (liveServices.length > 0 && resourceId) {
-        professionalServices = liveServices.filter((s: any) => {
-          const rIds: string[] = s.resourceIds || [];
-          return rIds.includes(resourceId);
-        });
+        const orderByWixId = new Map(
+          b.services.map((localSvc, idx) => [localSvc.wixServiceId || localSvc.id, idx])
+        );
+        const localByWixId = new Map(
+          b.services.map((localSvc) => [localSvc.wixServiceId || localSvc.id, localSvc])
+        );
+
+        professionalServices = liveServices
+          .filter((s: any) => {
+            const rIds: string[] = s.resourceIds || [];
+            return rIds.includes(resourceId);
+          })
+          .map((s) => {
+            const localMatch = localByWixId.get(s.wixServiceId || s.id);
+            const rawDesc = (s.description || "").trim();
+            const isPlaceholderDesc =
+              !rawDesc ||
+              rawDesc.toLowerCase() === "subtitle" ||
+              rawDesc.toLowerCase() === "com o leo";
+            return {
+              ...s,
+              description: isPlaceholderDesc && localMatch?.description ? localMatch.description : s.description,
+            };
+          })
+          .sort((a, z) => {
+            const idxA = orderByWixId.get(a.wixServiceId || a.id);
+            const idxZ = orderByWixId.get(z.wixServiceId || z.id);
+            if (idxA !== undefined && idxZ !== undefined) return idxA - idxZ;
+            if (idxA !== undefined) return -1;
+            if (idxZ !== undefined) return 1;
+            return a.name.localeCompare(z.name, "pt-BR");
+          });
       }
 
       // Se o Wix retornou serviços para o profissional, usa os oficiais

@@ -10,6 +10,7 @@ import {
   ChatButton,
   MemberBookingItem,
 } from "@/types/chatbot";
+import { findConflictingSelectedService } from "@/lib/bookingServiceRules";
 
 let _msgCounter = 0;
 function msgId() {
@@ -423,6 +424,20 @@ export function chatbotReducer(
         newDurations = (session.selectedServiceDurations || []).filter((_, i) => i !== idx);
       } else {
         if (currentIds.length >= 5) return session; // Limite de 5 serviços
+        const selectedForCheck = currentIds.map((id, i) => ({
+          id,
+          wixServiceId: (session.selectedServiceWixIds || [])[i],
+          name: (session.selectedServiceNames || [])[i],
+        }));
+        const conflict = findConflictingSelectedService(
+          {
+            id: action.serviceId,
+            wixServiceId: action.wixServiceId,
+            name: action.name,
+          },
+          selectedForCheck
+        );
+        if (conflict) return session;
         newIds = [...currentIds, action.serviceId];
         newWixIds = [...(session.selectedServiceWixIds || []), action.wixServiceId || action.serviceId];
         newNames = [...(session.selectedServiceNames || []), action.name];

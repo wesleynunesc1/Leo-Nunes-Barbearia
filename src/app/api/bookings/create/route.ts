@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getBarberById, getBarberBySlug } from "@/data/barbers";
+import type { Barber } from "@/data/barbers";
+import {
+  getDynamicBarberById,
+  getDynamicBarberBySlug,
+  extractWixServicePricingAndDuration,
+} from "@/lib/wixDynamicSync";
+import { validateServiceSelectionSet } from "@/lib/bookingServiceRules";
 import { BookingPayload, BookingCreateResponse, BookingErrorCode, SelectedServiceItem } from "@/types/booking";
 import { getWixClient, isWixConfigured } from "@/lib/wixClient";
 import {
@@ -92,8 +98,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(errorResponse, { status: 400 });
     }
 
-    // 2. Identificação do Barbeiro e Resource ID oficial
-    const barber = barberId ? getBarberById(barberId) : getBarberBySlug(barberSlug);
+    // 2. Identificação do Barbeiro e Resource ID oficial (catálogo sincronizado)
+    const barber = barberId
+      ? await getDynamicBarberById(barberId)
+      : await getDynamicBarberBySlug(barberSlug || "");
     if (!barber || !barber.resourceId) {
       const errorResponse: BookingCreateResponse = {
         success: false,
@@ -131,8 +139,10 @@ export async function POST(request: NextRequest) {
         ? "71a2e1ca-2bce-410f-8d98-a64a5225a9ab"
         : "5fdf0f3a-8e3e-4009-8421-4467ef3b3871");
 
+    // Nunca confiar em preço/duração enviados pelo navegador: resolve exclusivamente do servidor/Wix
     let durationMinutes = localService?.durationMinutes || 40;
     let serviceName = localService?.name || "Serviço Barbearia";
+    let servicePriceValue = localService?.price ?? 0;
     let formattedPrice = localService?.formattedPrice || "Sob consulta";
     let directWixUrl = localService?.bookingUrl;
 
@@ -160,27 +170,24 @@ export async function POST(request: NextRequest) {
                 { status: 400 }
               );
             }
-            serviceName = officialSvc.name || serviceName;
-            const officialDuration =
-              officialSvc.schedule?.availabilityConstraints?.sessionDurations?.[0] ||
-              officialSvc.schedule?.availabilityConstraints?.durations?.[0]?.minutes ||
-              officialSvc.schedule?.durationInMinutes;
-            if (officialDuration) {
-              durationMinutes = officialDuration;
+            const allowedStaffIds: string[] = officialSvc.staffMemberIds || officialSvc.resourceIds || [];
+            if (allowedStaffIds.length > 0 && !allowedStaffIds.includes(barber.resourceId)) {
+              return NextResponse.json(
+                {
+                  success: false,
+                  status: "ERROR",
+                  errorCode: "INVALID_DATA",
+                  message: `O serviço "${officialSvc.name || serviceName}" não está habilitado para ${barber.name}.`,
+                },
+                { status: 400 }
+              );
             }
-            const officialPriceVal =
-              officialSvc.payment?.fixed?.price?.value ||
-              officialSvc.payment?.fixedPrice?.value ||
-              officialSvc.payment?.rate?.price?.value ||
-              officialSvc.price?.value;
-            if (officialPriceVal !== undefined && officialPriceVal !== null) {
-              const num = Number(officialPriceVal);
-              formattedPrice =
-                num > 0
-                  ? `R$ ${num.toFixed(2).replace(".", ",")}`
-                  : officialSvc.name?.toLowerCase().includes("assinatura")
-                    ? "Plano Assinatura"
-                    : "Sob consulta";
+            const extracted = extractWixServicePricingAndDuration(officialSvc);
+            if (extracted.name) serviceName = extracted.name;
+            if (extracted.durationMinutes) durationMinutes = extracted.durationMinutes;
+            if (extracted.price !== null) {
+              servicePriceValue = extracted.price;
+              formattedPrice = extracted.formattedPrice;
             }
           }
         }
@@ -188,6 +195,16 @@ export async function POST(request: NextRequest) {
         console.warn("[WIX REALTIME SERVICE LOOKUP FALLBACK]", svcErr);
       }
     }
+
+    const officialSingleService: SelectedServiceItem = {
+      id: localService?.id || resolvedWixServiceId,
+      wixServiceId: resolvedWixServiceId,
+      name: serviceName,
+      price: servicePriceValue,
+      durationMinutes,
+      category: localService?.category,
+      formattedPrice,
+    };
 
     // 4. CHAVE DE IDEMPOTÊNCIA E TRAVA DE CONCORRÊNCIA DISTRIBUÍDA
     idempotencyKey = computeIdempotencyKey({
@@ -330,6 +347,9 @@ export async function POST(request: NextRequest) {
         success: true,
         status: "DRY_RUN_VALIDATED",
         dryRun: true,
+        services: [officialSingleService],
+        totalPrice: formattedPrice,
+        totalDuration: `${durationMinutes} minutos`,
         message: `Disponibilidade e dados validados com sucesso com o Wix Bookings! A gravação na agenda oficial está em modo de segurança (dry-run). Defina ENABLE_REAL_WIX_BOOKINGS=true em .env.local para autorizar a gravação direta.`,
         directWixUrl,
         details: {
@@ -695,11 +715,15 @@ export async function POST(request: NextRequest) {
         success: true,
         status: "PENDING",
         bookingId,
+        services: [officialSingleService],
+        totalPrice: formattedPrice,
+        totalDuration: `${durationMinutes} minutos`,
         message: `Agendamento #${bookingId} registrado no Wix! Aguardando aprovação de ${barber.name}.`,
         details: {
           bookingId,
           barberName: barber.name,
           serviceName,
+          price: formattedPrice,
           date,
           time,
           customerName: customer.name,
@@ -728,11 +752,15 @@ export async function POST(request: NextRequest) {
       success: true,
       status: "CONFIRMED",
       bookingId,
+      services: [officialSingleService],
+      totalPrice: formattedPrice,
+      totalDuration: `${durationMinutes} minutos`,
       message: `Agendamento #${bookingId} confirmado com sucesso na agenda oficial de ${barber.name}!`,
       details: {
         bookingId,
         barberName: barber.name,
         serviceName,
+        price: formattedPrice,
         date,
         time,
         customerName: customer.name,
@@ -800,7 +828,7 @@ async function handleMultiServiceBookingFlow({
   request,
 }: {
   body: BookingPayload;
-  barber: NonNullable<ReturnType<typeof getBarberById>>;
+  barber: Barber;
   customer: NonNullable<BookingPayload["customer"]>;
   date: string;
   time: string;
@@ -882,10 +910,13 @@ async function handleMultiServiceBookingFlow({
           ? "71a2e1ca-2bce-410f-8d98-a64a5225a9ab"
           : "5fdf0f3a-8e3e-4009-8421-4467ef3b3871");
 
-      let name = s.name || localService?.name || "Serviço Barbearia";
-      let duration = s.durationMinutes || localService?.durationMinutes || 30;
-      let priceVal = s.price !== undefined ? s.price : (localService?.price || 0);
-      let formattedPrice = s.formattedPrice || localService?.formattedPrice || (priceVal > 0 ? `R$ ${priceVal.toFixed(2).replace(".", ",")}` : "Sob consulta");
+      // Nunca confiar em valores enviados pelo navegador: resolve exclusivamente do servidor/Wix
+      let name = localService?.name || "Serviço Barbearia";
+      let duration = localService?.durationMinutes || 30;
+      let priceVal = localService?.price ?? 0;
+      let formattedPrice =
+        localService?.formattedPrice ||
+        (priceVal > 0 ? `R$ ${priceVal.toFixed(2).replace(".", ",")}` : "Sob consulta");
 
       // Revalidação em tempo real no Wix
       if (wixClient) {
@@ -909,21 +940,24 @@ async function handleMultiServiceBookingFlow({
                 { status: 400 }
               );
             }
-            name = officialSvc.name || name;
-            const officialDuration =
-              officialSvc.schedule?.availabilityConstraints?.sessionDurations?.[0] ||
-              officialSvc.schedule?.availabilityConstraints?.durations?.[0]?.minutes ||
-              officialSvc.schedule?.durationInMinutes;
-            if (officialDuration) duration = officialDuration;
-
-            const officialPriceVal =
-              officialSvc.payment?.fixed?.price?.value ||
-              officialSvc.payment?.fixedPrice?.value ||
-              officialSvc.payment?.rate?.price?.value ||
-              officialSvc.price?.value;
-            if (officialPriceVal !== undefined && officialPriceVal !== null) {
-              priceVal = Number(officialPriceVal);
-              formattedPrice = priceVal > 0 ? `R$ ${priceVal.toFixed(2).replace(".", ",")}` : "Sob consulta";
+            const allowedStaffIds: string[] = officialSvc.staffMemberIds || officialSvc.resourceIds || [];
+            if (allowedStaffIds.length > 0 && barber.resourceId && !allowedStaffIds.includes(barber.resourceId)) {
+              return NextResponse.json(
+                {
+                  success: false,
+                  status: "ERROR",
+                  errorCode: "INVALID_DATA",
+                  message: `O serviço "${officialSvc.name || name}" não está habilitado para ${barber.name}.`,
+                },
+                { status: 400 }
+              );
+            }
+            const extracted = extractWixServicePricingAndDuration(officialSvc);
+            if (extracted.name) name = extracted.name;
+            if (extracted.durationMinutes) duration = extracted.durationMinutes;
+            if (extracted.price !== null) {
+              priceVal = extracted.price;
+              formattedPrice = extracted.formattedPrice;
             }
           }
         } catch (svcErr) {
@@ -932,13 +966,29 @@ async function handleMultiServiceBookingFlow({
       }
 
       resolvedServices.push({
-        id: s.id,
+        id: localService?.id || s.id,
         wixServiceId: wixSvcId,
         name,
         durationMinutes: duration,
         price: priceVal,
         formattedPrice,
       });
+    }
+
+    // 3.1. Impede combinações duplicadas ou sobrepostas (ex.: combo + serviço avulso contido nele)
+    const selectionValidation = validateServiceSelectionSet(resolvedServices);
+    if (!selectionValidation.valid) {
+      return NextResponse.json(
+        {
+          success: false,
+          status: "ERROR",
+          errorCode: "INVALID_DATA",
+          message:
+            selectionValidation.message ||
+            "Combinação de serviços inválida: há serviços sobrepostos selecionados.",
+        },
+        { status: 400 }
+      );
     }
 
     const totalDurationMinutes = resolvedServices.reduce((acc, curr) => acc + curr.durationMinutes, 0);

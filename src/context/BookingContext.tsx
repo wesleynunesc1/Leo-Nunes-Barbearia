@@ -1,9 +1,14 @@
 "use client";
 
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from "react";
-import { Barber, BarberService, getAllBarbers, getBarberBySlug, getBarberById } from "@/data/barbers";
+import { Barber, BarberService, getAllBarbers } from "@/data/barbers";
 import { BookingCustomer, BookingCreateResponse, SelectedServiceItem } from "@/types/booking";
 import { useAuth } from "@/context/AuthContext";
+import {
+  findConflictingSelectedService,
+  formatServiceConflictMessage,
+  isSameServiceIdentity,
+} from "@/lib/bookingServiceRules";
 
 interface OpenBookingOptions {
   barberSlug?: string;
@@ -18,9 +23,11 @@ interface BookingContextType {
   authSource: "booking" | "chatbot";
   authInitialTab: "login" | "register";
   step: 1 | 2 | 3 | 4 | 5;
+  barbers: Barber[];
   selectedBarber: Barber | null;
   selectedService: BarberService | null; // Retrocompatibilidade (retorna o 1º serviço ou null)
   selectedServices: BarberService[]; // Lista com múltiplos serviços
+  serviceConflictMessage: string | null;
   selectedDate: string; // YYYY-MM-DD
   selectedTime: string; // HH:mm
   selectedSlotMetadata: any;
@@ -46,6 +53,8 @@ interface BookingContextType {
   removeService: (serviceId: string) => void;
   toggleService: (service: BarberService) => void;
   clearServices: () => void;
+  clearServiceConflict: () => void;
+  syncBarberServices: (barberId: string, services: BarberService[]) => void;
   selectDate: (dateStr: string) => void;
   selectTime: (timeStr: string, slotMetadata?: any) => void;
   updateCustomer: (customerData: Partial<BookingCustomer>) => void;
@@ -55,6 +64,16 @@ interface BookingContextType {
 
 const BookingContext = createContext<BookingContextType | undefined>(undefined);
 
+function resolveBarberFromCatalog(
+  catalog: Barber[],
+  options?: { barberSlug?: string; barberId?: string }
+): Barber | undefined {
+  if (!options?.barberSlug && !options?.barberId) return undefined;
+  const targetSlug = options.barberSlug === "neymar-aleffer" ? "aleffer-nunes" : options.barberSlug;
+  const targetId = options.barberId === "neymar-aleffer" ? "aleffer-nunes" : options.barberId;
+  return catalog.find((b) => (targetSlug ? b.slug === targetSlug : b.id === targetId));
+}
+
 export function BookingProvider({ children }: { children: React.ReactNode }) {
   const { member } = useAuth();
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -63,8 +82,13 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
   const [authInitialTab, setAuthInitialTab] = useState<"login" | "register">("login");
   const customAuthSuccessRef = useRef<(() => void) | undefined>(undefined);
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+  const [barbers, setBarbers] = useState<Barber[]>(() => getAllBarbers());
+  const barbersRef = useRef<Barber[]>(barbers);
+  barbersRef.current = barbers;
+
   const [selectedBarber, setSelectedBarber] = useState<Barber | null>(null);
   const [selectedServices, setSelectedServices] = useState<BarberService[]>([]);
+  const [serviceConflictMessage, setServiceConflictMessage] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [selectedTime, setSelectedTime] = useState<string>("");
   const [selectedSlotMetadata, setSelectedSlotMetadata] = useState<any>(null);
@@ -80,6 +104,53 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
   // Guarda seleção pendente caso o visitante precise se autenticar antes de prosseguir
   const pendingOptionsRef = useRef<OpenBookingOptions | undefined>(undefined);
 
+  // Sincroniza serviços/preços oficiais com /api/bookings/services
+  const syncCatalog = useCallback(async () => {
+    try {
+      const res = await fetch("/api/bookings/services", { cache: "no-store" });
+      const data = await res.json();
+      if (data?.success && Array.isArray(data.data) && data.data.length > 0) {
+        const liveBarbers: Barber[] = data.data;
+        setBarbers(liveBarbers);
+        barbersRef.current = liveBarbers;
+
+        // Atualiza barbeiro e serviços já selecionados para manter preços/durações oficiais
+        setSelectedBarber((prevBarber) => {
+          if (!prevBarber) return prevBarber;
+          const updatedBarber = liveBarbers.find((b) => b.id === prevBarber.id);
+          if (!updatedBarber) return prevBarber;
+
+          setSelectedServices((prevServices) =>
+            prevServices
+              .map((sel) => updatedBarber.services.find((ls) => isSameServiceIdentity(ls, sel)) || sel)
+              .filter((sel) => updatedBarber.services.some((ls) => isSameServiceIdentity(ls, sel)))
+          );
+          return updatedBarber;
+        });
+      }
+    } catch {
+      // Fallback seguro mantido em barbersRef
+    }
+  }, []);
+
+  useEffect(() => {
+    syncCatalog();
+  }, [syncCatalog]);
+
+  const syncBarberServices = useCallback((barberId: string, services: BarberService[]) => {
+    setBarbers((prev) =>
+      prev.map((b) => (b.id === barberId ? { ...b, services } : b))
+    );
+    setSelectedBarber((prev) =>
+      prev && prev.id === barberId ? { ...prev, services } : prev
+    );
+    setSelectedServices((prev) =>
+      prev
+        .map((sel) => services.find((ls) => isSameServiceIdentity(ls, sel)) || sel)
+        .filter((sel) => services.some((ls) => isSameServiceIdentity(ls, sel)))
+    );
+  }, []);
+
   // Getter de retrocompatibilidade para o primeiro serviço
   const selectedService = selectedServices[0] || null;
 
@@ -91,6 +162,7 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
     setStep(1);
     setSelectedBarber(null);
     setSelectedServices([]);
+    setServiceConflictMessage(null);
     setSelectedDate("");
     setSelectedTime("");
     setSelectedSlotMetadata(null);
@@ -101,17 +173,31 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
   const executeOpenBooking = useCallback((options?: OpenBookingOptions) => {
     setBookingResult(null);
     setIsSubmitting(false);
+    setServiceConflictMessage(null);
+
+    // Atualiza catálogo em segundo plano para garantir preços mais recentes do Wix
+    syncCatalog();
 
     if (options?.barberSlug || options?.barberId) {
-      const barber = options.barberSlug
-        ? getBarberBySlug(options.barberSlug)
-        : getBarberById(options.barberId!);
+      const barber = resolveBarberFromCatalog(barbersRef.current, options);
 
       if (barber) {
         setSelectedBarber(barber);
 
         if (options.serviceIds && options.serviceIds.length > 0) {
-          const matched = barber.services.filter((s) => options.serviceIds!.includes(s.id));
+          const matched: BarberService[] = [];
+          for (const targetId of options.serviceIds) {
+            const found = barber.services.find(
+              (s) => s.id === targetId || s.wixServiceId === targetId
+            );
+            if (
+              found &&
+              !matched.some((m) => isSameServiceIdentity(m, found)) &&
+              !findConflictingSelectedService(found, matched)
+            ) {
+              matched.push(found);
+            }
+          }
           if (matched.length > 0) {
             setSelectedServices(matched.slice(0, 5));
             setStep(3);
@@ -119,7 +205,9 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
             return;
           }
         } else if (options.serviceId) {
-          const service = barber.services.find((s) => s.id === options.serviceId);
+          const service = barber.services.find(
+            (s) => s.id === options.serviceId || s.wixServiceId === options.serviceId
+          );
           if (service) {
             setSelectedServices([service]);
             setStep(3); // Vai direto para escolher a data
@@ -136,7 +224,7 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
 
     setStep(1);
     setIsModalOpen(true);
-  }, []);
+  }, [syncCatalog]);
 
   const openAuthModal = useCallback(
     (
@@ -224,8 +312,14 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
 
   const selectBarber = useCallback((barber: Barber) => {
     setSelectedBarber(barber);
-    // Preserva apenas serviços que também pertencem ao novo barbeiro
-    setSelectedServices((prev) => prev.filter((s) => barber.services.some((bs) => bs.id === s.id)));
+    // Preserva apenas serviços que também pertencem ao novo barbeiro,
+    // atualizando-os para os preços e definições oficiais do novo profissional
+    setSelectedServices((prev) =>
+      prev
+        .map((s) => barber.services.find((bs) => isSameServiceIdentity(bs, s)))
+        .filter((s): s is BarberService => Boolean(s))
+    );
+    setServiceConflictMessage(null);
     setSelectedTime("");
     setSelectedSlotMetadata(null);
     setStep(2);
@@ -234,28 +328,44 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
   // Seleciona um único serviço e avança (para compatibilidade rápida)
   const selectService = useCallback((service: BarberService) => {
     setSelectedServices([service]);
+    setServiceConflictMessage(null);
     setSelectedTime("");
     setSelectedSlotMetadata(null);
     setStep(3);
   }, []);
 
-  // Adiciona serviço ao pacote (limite de 5)
+  // Adiciona serviço ao pacote (limite de 5 e proteção contra sobreposição combo/avulso)
   const addService = useCallback((service: BarberService): boolean => {
     let added = false;
     setSelectedServices((prev) => {
-      if (prev.some((s) => s.id === service.id)) return prev;
+      if (prev.some((s) => isSameServiceIdentity(s, service))) return prev;
       if (prev.length >= 5) return prev;
+      const conflict = findConflictingSelectedService(service, prev);
+      if (conflict) {
+        setServiceConflictMessage(
+          formatServiceConflictMessage(
+            service.name,
+            conflict.conflictingService.name,
+            conflict.overlappingComponents
+          )
+        );
+        return prev;
+      }
+      setServiceConflictMessage(null);
       added = true;
       return [...prev, service];
     });
-    setSelectedTime("");
-    setSelectedSlotMetadata(null);
+    if (added) {
+      setSelectedTime("");
+      setSelectedSlotMetadata(null);
+    }
     return added;
   }, []);
 
   // Remove serviço do pacote
   const removeService = useCallback((serviceId: string) => {
-    setSelectedServices((prev) => prev.filter((s) => s.id !== serviceId));
+    setSelectedServices((prev) => prev.filter((s) => s.id !== serviceId && s.wixServiceId !== serviceId));
+    setServiceConflictMessage(null);
     setSelectedTime("");
     setSelectedSlotMetadata(null);
   }, []);
@@ -263,13 +373,26 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
   // Alterna seleção de serviço
   const toggleService = useCallback((service: BarberService) => {
     setSelectedServices((prev) => {
-      const exists = prev.some((s) => s.id === service.id);
+      const exists = prev.some((s) => isSameServiceIdentity(s, service));
       if (exists) {
-        return prev.filter((s) => s.id !== service.id);
+        setServiceConflictMessage(null);
+        return prev.filter((s) => !isSameServiceIdentity(s, service));
       }
       if (prev.length >= 5) {
         return prev; // Limite de 5 serviços
       }
+      const conflict = findConflictingSelectedService(service, prev);
+      if (conflict) {
+        setServiceConflictMessage(
+          formatServiceConflictMessage(
+            service.name,
+            conflict.conflictingService.name,
+            conflict.overlappingComponents
+          )
+        );
+        return prev;
+      }
+      setServiceConflictMessage(null);
       return [...prev, service];
     });
     setSelectedTime("");
@@ -278,8 +401,13 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
 
   const clearServices = useCallback(() => {
     setSelectedServices([]);
+    setServiceConflictMessage(null);
     setSelectedTime("");
     setSelectedSlotMetadata(null);
+  }, []);
+
+  const clearServiceConflict = useCallback(() => {
+    setServiceConflictMessage(null);
   }, []);
 
   const selectDate = useCallback((dateStr: string) => {
@@ -407,9 +535,11 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
         authSource,
         authInitialTab,
         step,
+        barbers,
         selectedBarber,
         selectedService,
         selectedServices,
+        serviceConflictMessage,
         selectedDate,
         selectedTime,
         selectedSlotMetadata,
@@ -430,6 +560,8 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
         removeService,
         toggleService,
         clearServices,
+        clearServiceConflict,
+        syncBarberServices,
         selectDate,
         selectTime,
         updateCustomer,

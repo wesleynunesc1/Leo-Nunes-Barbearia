@@ -3,7 +3,8 @@
 import React, { useReducer, useCallback, useRef, useEffect, useState } from "react";
 import { chatbotReducer, createInitialSession, formatDate, formatPrice, parseTotalPrice, parseTotalDuration } from "@/lib/chatbotEngine";
 import { ChatbotSession, ChatbotAction, ChatMessage, BarberCardData, ServiceCardData, TimeSlotData, MemberBookingItem, ChatButton, RepeatCardData } from "@/types/chatbot";
-import { BARBERS } from "@/data/barbers";
+import { BARBERS, Barber } from "@/data/barbers";
+import { findConflictingSelectedService, formatServiceConflictMessage } from "@/lib/bookingServiceRules";
 import { useAuth } from "@/context/AuthContext";
 import { useBooking } from "@/context/BookingContext";
 import { X, MessageCircle, ChevronDown, RotateCcw, Send, Check, CheckCircle2, XCircle, Clock, Clock3, Calendar, Scissors, User, Phone, Mail, AlertCircle, ExternalLink, ChevronRight, Layers, MapPin, Sparkles, RefreshCw } from "lucide-react";
@@ -181,13 +182,15 @@ function ActionButtons({ buttons, onAction }: { buttons: ChatButton[]; onAction:
 
 // Cards de Barbeiros
 function BarberCards({
+  barbers: sourceBarbers,
   dispatch,
   onSelect,
 }: {
+  barbers: Barber[];
   dispatch: React.Dispatch<ChatbotAction>;
   onSelect?: (barber: BarberCardData) => void;
 }) {
-  const barbers: BarberCardData[] = BARBERS.map((b) => ({
+  const barbers: BarberCardData[] = sourceBarbers.map((b) => ({
     id: b.id,
     slug: b.slug,
     name: b.name,
@@ -237,19 +240,27 @@ function BarberCards({
 
 // Cards de Serviços
 function ServiceCards({
+  barbers,
   session,
   dispatch,
   onProceed,
   scrollContainerRef,
 }: {
+  barbers: Barber[];
   session: ChatbotSession;
   dispatch: React.Dispatch<ChatbotAction>;
   onProceed: () => void;
   scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
 }) {
-  const barber = BARBERS.find((b) => b.id === session.selectedBarberId);
+  const barber = barbers.find((b) => b.id === session.selectedBarberId);
   const services = barber?.services || [];
   const selectedIds = session.selectedServiceIds || [];
+  const selectedForConflict = selectedIds.map((id, i) => ({
+    id,
+    wixServiceId: (session.selectedServiceWixIds || [])[i],
+    name: (session.selectedServiceNames || [])[i],
+  }));
+  const [conflictMsg, setConflictMsg] = useState<string | null>(null);
   const totalPrice = parseTotalPrice(session);
   const totalDuration = parseTotalDuration(session);
 
@@ -289,13 +300,38 @@ function ServiceCards({
 
   return (
     <div className="pl-0 sm:pl-8 flex flex-col gap-2">
+      {conflictMsg && (
+        <div className="p-2.5 rounded-xl bg-[#261E10] border border-[#E6A020]/40 text-[11px] text-[#F2C970] flex items-start justify-between gap-2">
+          <span>{conflictMsg}</span>
+          <button
+            type="button"
+            onClick={() => setConflictMsg(null)}
+            className="text-[10px] font-bold text-[#F2C970] underline shrink-0"
+          >
+            OK
+          </button>
+        </div>
+      )}
       <div className="grid grid-cols-1 gap-2">
         {services.map((svc) => {
           const isSelected = selectedIds.includes(svc.id);
+          const conflict = isSelected ? null : findConflictingSelectedService(svc, selectedForConflict);
+          const isBlocked = Boolean(conflict);
           return (
             <button
               key={svc.id}
-              onClick={() =>
+              onClick={() => {
+                if (!isSelected && conflict) {
+                  setConflictMsg(
+                    formatServiceConflictMessage(
+                      svc.name,
+                      conflict.conflictingService.name || "Serviço já selecionado",
+                      conflict.overlappingComponents
+                    )
+                  );
+                  return;
+                }
+                setConflictMsg(null);
                 dispatch({
                   type: "TOGGLE_SERVICE",
                   serviceId: svc.id,
@@ -304,11 +340,13 @@ function ServiceCards({
                   price: svc.price,
                   duration: svc.durationMinutes,
                   formattedPrice: svc.formattedPrice,
-                })
-              }
+                });
+              }}
               className={`flex items-center gap-3 p-3 rounded-xl border text-left transition-all duration-150 ${
                 isSelected
                   ? "bg-[#172019] border-[#25C440]/60 shadow-sm shadow-[#25C440]/10"
+                  : isBlocked
+                  ? "bg-[#0A0F0B] border-[#1A221B] opacity-55"
                   : "bg-[#0D1410] border-[#1E2720] hover:border-[#25C440]/20 hover:bg-[#111712]"
               }`}
             >
@@ -323,7 +361,10 @@ function ServiceCards({
                 <p className={`text-xs font-bold truncate ${isSelected ? "text-[#E8EDE9]" : "text-[#C8D5CA]"}`}>
                   {svc.name}
                 </p>
-                <p className="text-[10px] text-[#9BA59E]">{svc.durationMinutes} min</p>
+                <p className="text-[10px] text-[#9BA59E]">
+                  {svc.durationMinutes} min
+                  {isBlocked && conflict ? ` • Incluso em ${conflict.conflictingService.name}` : ""}
+                </p>
               </div>
               <span className={`text-xs font-bold shrink-0 ${isSelected ? "text-[#25C440]" : "text-[#9BA59E]"}`}>
                 {svc.formattedPrice}
@@ -971,7 +1012,7 @@ function BookingDetailCard({
 
 export function ChatbotWidget() {
   const { member } = useAuth();
-  const { isModalOpen: isBookingModalOpen, isAuthModalOpen, openAuthModal } = useBooking();
+  const { barbers: liveBarbers, isModalOpen: isBookingModalOpen, isAuthModalOpen, openAuthModal } = useBooking();
   const isAnyModalActive = isBookingModalOpen || isAuthModalOpen;
   const [isOpen, setIsOpen] = useState(false);
   const [session, dispatch] = useReducer(chatbotReducer, member, createInitialSession);
@@ -1362,7 +1403,7 @@ export function ChatbotWidget() {
       },
     });
 
-    const bName = barberName || BARBERS.find((b) => b.slug === barberSlug)?.name || "Barbeiro";
+    const bName = barberName || liveBarbers.find((b) => b.slug === barberSlug)?.name || "Barbeiro";
     const daysToScan = 7;
     let foundDate: string | null = null;
     let foundSlots: TimeSlotData[] = [];
@@ -1555,7 +1596,7 @@ export function ChatbotWidget() {
 
       // Identificar barbeiro
       const rawBarberName = latest.barberName || latest.bookedEntity?.slot?.resource?.name || "";
-      const activeBarber = BARBERS.find((b) =>
+      const activeBarber = liveBarbers.find((b) =>
         b.name.toLowerCase().trim() === rawBarberName.toLowerCase().trim() ||
         b.slug.toLowerCase() === rawBarberName.toLowerCase()
       );
@@ -2458,7 +2499,7 @@ export function ChatbotWidget() {
       // Ações de serviços por categoria
       if (actionId.startsWith("SERVICES:")) {
         const category = actionId.split(":")[1];
-        const barbers = BARBERS;
+        const barbers = liveBarbers;
         const allServices = barbers.flatMap((b) =>
           b.services
             .filter((s) => s.category === category)
@@ -2784,6 +2825,7 @@ export function ChatbotWidget() {
                   <div key={msg.id} id={`chat-msg-${msg.id}`} className="flex flex-col gap-2">
                     <MessageBubble message={{ ...msg, type: "text" }} />
                     <BarberCards
+                      barbers={liveBarbers}
                       dispatch={dispatch}
                       onSelect={(barber) => {
                         dispatch({
@@ -2832,6 +2874,7 @@ export function ChatbotWidget() {
                   <div key={msg.id} id={`chat-msg-${msg.id}`} className="flex flex-col gap-2">
                     <MessageBubble message={{ ...msg, type: "text", text: msg.text }} />
                     <ServiceCards
+                      barbers={liveBarbers}
                       session={session}
                       dispatch={dispatch}
                       scrollContainerRef={messagesContainerRef}
@@ -3027,11 +3070,11 @@ export function ChatbotWidget() {
 }
 
 // Helper para obter slug do barbeiro pelo nome
-function getBarberSlugFromName(name: string): string {
+function getBarberSlugFromName(name: string, barbers: Barber[] = BARBERS): string {
   const lower = name.toLowerCase().trim();
   if (lower.includes("aleffer") || lower.includes("neymar")) {
     return "aleffer-nunes";
   }
-  const barber = BARBERS.find((b) => b.name.toLowerCase() === lower);
+  const barber = barbers.find((b) => b.name.toLowerCase() === lower);
   return barber?.slug || "leo-nunes";
 }

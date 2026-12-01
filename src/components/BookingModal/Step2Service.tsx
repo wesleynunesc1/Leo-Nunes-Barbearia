@@ -2,14 +2,18 @@
 
 import React, { useState, useRef, useEffect } from "react";
 import Image from "next/image";
-import { Scissors, Clock, Check, CalendarCheck, CheckCircle2, Shield, Droplets, Layers, Plus, Trash2, ArrowRight } from "lucide-react";
+import { Scissors, Clock, Check, CalendarCheck, CheckCircle2, Shield, Droplets, Layers, Trash2, ArrowRight, AlertCircle } from "lucide-react";
 import { useBooking } from "@/context/BookingContext";
 import { BarberService } from "@/data/barbers";
+import { findConflictingSelectedService, isSameServiceIdentity } from "@/lib/bookingServiceRules";
 
 export function Step2Service() {
   const {
     selectedBarber,
     selectedServices,
+    serviceConflictMessage,
+    clearServiceConflict,
+    syncBarberServices,
     toggleService,
     clearServices,
     totalPrice,
@@ -93,14 +97,16 @@ export function Step2Service() {
 
   React.useEffect(() => {
     if (!selectedBarber) return;
+    setLiveServices(selectedBarber.services);
     let isMounted = true;
     setIsLoadingLive(true);
-    fetch(`/api/bookings/services?barberId=${selectedBarber.id}`)
+    fetch(`/api/bookings/services?barberId=${selectedBarber.id}`, { cache: "no-store" })
       .then((res) => res.json())
       .then((data) => {
         if (!isMounted) return;
         if (data.success && Array.isArray(data.services) && data.services.length > 0) {
           setLiveServices(data.services);
+          syncBarberServices(selectedBarber.id, data.services);
         }
       })
       .catch((err) => {
@@ -113,7 +119,7 @@ export function Step2Service() {
     return () => {
       isMounted = false;
     };
-  }, [selectedBarber]);
+  }, [selectedBarber?.id, syncBarberServices]);
 
   if (!selectedBarber) {
     return (
@@ -166,7 +172,7 @@ export function Step2Service() {
       : services.filter((s) => s.category === selectedCategory);
 
   const handleServiceClick = (service: BarberService) => {
-    const isAlreadySelected = selectedServices.some((s) => s.id === service.id);
+    const isAlreadySelected = selectedServices.some((s) => isSameServiceIdentity(s, service));
     if (!isAlreadySelected && selectedServices.length >= 5) {
       setLimitNotice(true);
       setTimeout(() => setLimitNotice(false), 3000);
@@ -235,6 +241,23 @@ export function Step2Service() {
         </div>
       )}
 
+      {/* Aviso de Conflito Combo / Serviço Duplicado */}
+      {serviceConflictMessage && (
+        <div className="p-3 rounded-xl bg-[#261E10] border border-[#E6A020]/40 text-xs text-[#F2C970] animate-in fade-in duration-200 flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-[#E6A020] shrink-0 mt-0.5" />
+            <span>{serviceConflictMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={clearServiceConflict}
+            className="text-[11px] font-bold text-[#F2C970]/80 hover:text-[#FFFFFF] shrink-0"
+          >
+            Fechar
+          </button>
+        </div>
+      )}
+
       {/* Tabs de Categoria */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none" role="tablist">
         {categories.map((cat) => {
@@ -268,16 +291,21 @@ export function Step2Service() {
       {/* Grid de Serviços */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[44vh] sm:max-h-[48vh] overflow-y-auto pr-1">
         {filteredServices.map((service) => {
-          const isSelected = selectedServices.some((s) => s.id === service.id);
+          const isSelected = selectedServices.some((s) => isSameServiceIdentity(s, service));
+          const conflict = isSelected ? null : findConflictingSelectedService(service, selectedServices);
+          const isBlockedByCombo = Boolean(conflict);
 
           return (
             <button
               key={service.id}
               type="button"
+              aria-disabled={isBlockedByCombo}
               onClick={() => handleServiceClick(service)}
               className={`group relative text-left p-4 rounded-xl border transition-all duration-200 flex flex-col justify-between focus:outline-none focus:ring-2 focus:ring-[#25C440] ${
                 isSelected
                   ? "bg-[#142618] border-[#25C440] shadow-[0_0_20px_rgba(37,196,64,0.25)] ring-1 ring-[#25C440]"
+                  : isBlockedByCombo
+                  ? "bg-[#0A0F0B] border-[#1A221B] opacity-55 hover:border-[#E6A020]/40"
                   : "bg-[#0E1510] hover:bg-[#141F17] border-[#1C2A1E] hover:border-[#25C440]/40"
               }`}
             >
@@ -285,10 +313,15 @@ export function Step2Service() {
                 <div className="flex items-start justify-between gap-2">
                   <div className="space-y-0.5">
                     <h4 className={`font-heading text-sm sm:text-base font-extrabold leading-tight transition-colors ${
-                      isSelected ? "text-[#25C440]" : "text-[#FFFFFF] group-hover:text-[#25C440]"
+                      isSelected ? "text-[#25C440]" : isBlockedByCombo ? "text-[#9BA59E]" : "text-[#FFFFFF] group-hover:text-[#25C440]"
                     }`}>
                       {service.name}
                     </h4>
+                    {isBlockedByCombo && conflict && (
+                      <span className="inline-block text-[10px] font-mono text-[#E6A020]">
+                        Incluso em {conflict.conflictingService.name}
+                      </span>
+                    )}
                   </div>
 
                   <div className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 border transition-all ${
